@@ -4904,6 +4904,96 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     return const Color(0xFF6B4C5E);
   }
 
+
+  /// Ligne de ping compacte sur UNE seule ligne :
+  /// [heure]  ● 685 ms   ↓ 9.0   ↑ 25.0 KB/s
+  /// Retourne null si l'entrée n'est pas une ligne de ping.
+  Widget? _buildPingLogRow(String entry) {
+    final m = RegExp(
+      r'^\[?([\d:]+)\]?\s*Ping\s+(\d+)\s*ms.*?↓\s*([\d.]+)\s*KB/s\s*↑\s*([\d.]+)\s*KB/s',
+    ).firstMatch(entry);
+    final mt = RegExp(
+      r'^\[?([\d:]+)\]?\s*Ping timeout.*?↓\s*([\d.]+)\s*KB/s\s*↑\s*([\d.]+)\s*KB/s',
+    ).firstMatch(entry);
+    if (m == null && mt == null) return null;
+
+    final time = (m ?? mt)!.group(1)!;
+    final int? ms = m != null ? int.tryParse(m.group(2)!) : null;
+    final down = m != null ? m.group(3)! : mt!.group(2)!;
+    final up = m != null ? m.group(4)! : mt!.group(3)!;
+
+    final Color pingColor = ms == null
+        ? const Color(0xFFF43F5E)
+        : ms <= 250
+            ? const Color(0xFF10B981)
+            : (ms <= 500 ? const Color(0xFFF59E0B) : const Color(0xFFF43F5E));
+
+    const mono = TextStyle(fontFamily: 'monospace', fontSize: 11.5);
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 6),
+      child: FittedBox(
+        fit: BoxFit.scaleDown,
+        alignment: Alignment.centerLeft,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(time,
+                style: mono.copyWith(
+                    color: text3, fontWeight: FontWeight.w600)),
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+              decoration: BoxDecoration(
+                color: pingColor.withOpacity(0.12),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration:
+                        BoxDecoration(color: pingColor, shape: BoxShape.circle),
+                  ),
+                  const SizedBox(width: 5),
+                  SizedBox(
+                    width: 52,
+                    child: Text(
+                      ms != null ? "${ms} ms" : "timeout",
+                      textAlign: TextAlign.right,
+                      style: mono.copyWith(
+                          color: pingColor, fontWeight: FontWeight.w800),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 10),
+            Text("↓", style: mono.copyWith(color: green, fontWeight: FontWeight.w900)),
+            SizedBox(
+              width: 44,
+              child: Text(down,
+                  textAlign: TextAlign.right,
+                  style: mono.copyWith(color: text, fontWeight: FontWeight.w700)),
+            ),
+            const SizedBox(width: 10),
+            Text("↑", style: mono.copyWith(color: roseAccent, fontWeight: FontWeight.w900)),
+            SizedBox(
+              width: 44,
+              child: Text(up,
+                  textAlign: TextAlign.right,
+                  style: mono.copyWith(color: text, fontWeight: FontWeight.w700)),
+            ),
+            const SizedBox(width: 4),
+            Text("KB/s", style: mono.copyWith(color: text3, fontSize: 10)),
+          ],
+        ),
+      ),
+    );
+  }
+
   Widget _buildLogsPage() {
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 6, 16, 16),
@@ -4945,6 +5035,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                           fontSize: 11,
                           fontWeight: FontWeight.w600,
                         ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
                       ),
                     ],
                   ),
@@ -4989,6 +5081,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                       ),
                       itemBuilder: (_, i) {
                         final entry = logs[logs.length - 1 - i];
+                        final pingRow = _buildPingLogRow(entry);
+                        if (pingRow != null) return pingRow;
                         return Padding(
                           padding: const EdgeInsets.symmetric(vertical: 7),
                           child: Text(
@@ -6000,7 +6094,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             ),
             const SizedBox(height: 8),
             SizedBox(
-              height: 70,
+              height: 96,
               width: double.infinity,
               child: CustomPaint(
                 painter: _TrafficGraphPainter(
@@ -6690,6 +6784,11 @@ class LogsScreen extends StatelessWidget {
 
 
 // ========== GRAPHIQUE DE TRAFIC ==========
+/// Graphique de débit lissé :
+///  - courbes douces (spline monotone, sans dépassement sous 0)
+///  - remplissage en dégradé vertical
+///  - grille discrète + valeur max en haut à droite
+///  - point lumineux sur la dernière valeur
 class _TrafficGraphPainter extends CustomPainter {
   final List<double> uploadPoints;
   final List<double> downloadPoints;
@@ -6703,65 +6802,169 @@ class _TrafficGraphPainter extends CustomPainter {
     required this.downColor,
   });
 
+  static const double _topPad = 14;
+  static const double _bottomPad = 2;
+
+  /// Lissage léger (moyenne glissante pondérée) pour éviter les pics en dents de scie.
+  List<double> _smooth(List<double> pts) {
+    if (pts.length < 3) return pts;
+    final out = <double>[];
+    for (int i = 0; i < pts.length; i++) {
+      final prev = pts[i == 0 ? 0 : i - 1];
+      final next = pts[i == pts.length - 1 ? i : i + 1];
+      out.add(prev * 0.25 + pts[i] * 0.5 + next * 0.25);
+    }
+    return out;
+  }
+
+  /// Construit une courbe monotone (Fritsch–Carlson) : douce et sans rebond.
+  Path _monotonePath(List<Offset> p) {
+    final path = Path()..moveTo(p.first.dx, p.first.dy);
+    if (p.length == 2) {
+      path.lineTo(p[1].dx, p[1].dy);
+      return path;
+    }
+    final n = p.length;
+    final dx = List<double>.generate(n - 1, (i) => p[i + 1].dx - p[i].dx);
+    final m = List<double>.generate(
+        n - 1, (i) => dx[i] == 0 ? 0 : (p[i + 1].dy - p[i].dy) / dx[i]);
+    final t = List<double>.filled(n, 0);
+    t[0] = m[0];
+    t[n - 1] = m[n - 2];
+    for (int i = 1; i < n - 1; i++) {
+      t[i] = (m[i - 1] * m[i] <= 0) ? 0 : (m[i - 1] + m[i]) / 2;
+    }
+    for (int i = 0; i < n - 1; i++) {
+      if (m[i] == 0) {
+        t[i] = 0;
+        t[i + 1] = 0;
+        continue;
+      }
+      final a = t[i] / m[i];
+      final b = t[i + 1] / m[i];
+      final h = a * a + b * b;
+      if (h > 9) {
+        final k = 3 / sqrt(h);
+        t[i] = k * a * m[i];
+        t[i + 1] = k * b * m[i];
+      }
+    }
+    for (int i = 0; i < n - 1; i++) {
+      final h = dx[i] / 3;
+      path.cubicTo(
+        p[i].dx + h, p[i].dy + t[i] * h,
+        p[i + 1].dx - h, p[i + 1].dy - t[i + 1] * h,
+        p[i + 1].dx, p[i + 1].dy,
+      );
+    }
+    return path;
+  }
+
   @override
   void paint(Canvas canvas, Size size) {
     if (uploadPoints.isEmpty && downloadPoints.isEmpty) return;
 
-    // Échelle min 10 KB/s pour que de petits débits restent visibles
-    final maxVal = [
-      ...uploadPoints,
-      ...downloadPoints,
-      10.0,
-    ].reduce((a, b) => a > b ? a : b);
+    final up = _smooth(uploadPoints);
+    final down = _smooth(downloadPoints);
 
-    void drawLine(List<double> points, Color color) {
-      if (points.isEmpty) return;
-      final stroke = Paint()
-        ..color = color.withOpacity(0.92)
-        ..strokeWidth = 2.0
-        ..style = PaintingStyle.stroke
-        ..strokeCap = StrokeCap.round
-        ..strokeJoin = StrokeJoin.round;
+    // Échelle arrondie (min 10 KB/s) pour une grille lisible
+    double maxVal = [...up, ...down, 10.0].reduce((a, b) => a > b ? a : b);
+    final steps = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
+    maxVal = steps
+        .firstWhere((s) => s >= maxVal, orElse: () => maxVal.ceil())
+        .toDouble();
 
-      final fill = Paint()
-        ..color = color.withOpacity(0.12)
-        ..style = PaintingStyle.fill;
+    final chartH = size.height - _topPad - _bottomPad;
+    double yOf(double v) => _topPad + chartH - (v / maxVal) * chartH;
 
-      final path = Path();
-      final fillPath = Path();
-      final n = points.length;
-      final stepX = n <= 1 ? size.width : size.width / (n - 1);
-
-      for (int i = 0; i < n; i++) {
-        final x = i * stepX;
-        final y = size.height - (points[i] / maxVal) * size.height * 0.90;
-        if (i == 0) {
-          path.moveTo(x, y);
-          fillPath.moveTo(x, size.height);
-          fillPath.lineTo(x, y);
-        } else {
-          path.lineTo(x, y);
-          fillPath.lineTo(x, y);
-        }
-      }
-      if (n >= 1) {
-        fillPath.lineTo((n - 1) * stepX, size.height);
-        fillPath.close();
-        canvas.drawPath(fillPath, fill);
-      }
-      if (n >= 2) {
-        canvas.drawPath(path, stroke);
-      } else if (n == 1) {
-        canvas.drawCircle(
-          Offset(0, size.height - (points[0] / maxVal) * size.height * 0.90),
-          2.5,
-          Paint()..color = color,
-        );
+    // --- Grille horizontale en pointillés ---
+    final gridPaint = Paint()
+      ..color = const Color(0xFF94A3B8).withOpacity(0.22)
+      ..strokeWidth = 1;
+    for (int g = 0; g <= 2; g++) {
+      final y = _topPad + chartH * g / 2;
+      double x = 0;
+      while (x < size.width) {
+        canvas.drawLine(Offset(x, y), Offset(min(x + 4, size.width), y), gridPaint);
+        x += 8;
       }
     }
 
-    drawLine(downloadPoints, downColor);
-    drawLine(uploadPoints, upColor);
+    // --- Étiquette de l'échelle max ---
+    final label = maxVal >= 1000
+        ? "${(maxVal / 1024).toStringAsFixed(1)} MB/s"
+        : "${maxVal.toInt()} KB/s";
+    final tp = TextPainter(
+      text: TextSpan(
+        text: label,
+        style: const TextStyle(
+          fontSize: 8.5,
+          color: Color(0xFF94A3B8),
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    tp.paint(canvas, Offset(size.width - tp.width, 0));
+
+    void drawSeries(List<double> pts, Color color) {
+      if (pts.isEmpty) return;
+      final n = pts.length;
+      final stepX = n <= 1 ? 0.0 : size.width / (n - 1);
+      final offs = List<Offset>.generate(
+          n, (i) => Offset(i * stepX, yOf(pts[i].clamp(0.0, maxVal).toDouble())));
+
+      if (n == 1) {
+        canvas.drawCircle(offs[0], 3, Paint()..color = color);
+        return;
+      }
+
+      final line = _monotonePath(offs);
+
+      // Remplissage dégradé
+      final fillPath = Path.from(line)
+        ..lineTo(offs.last.dx, size.height)
+        ..lineTo(offs.first.dx, size.height)
+        ..close();
+      final fill = Paint()
+        ..shader = LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [color.withOpacity(0.30), color.withOpacity(0.0)],
+        ).createShader(Rect.fromLTWH(0, _topPad, size.width, chartH));
+      canvas.drawPath(fillPath, fill);
+
+      // Lueur douce sous la ligne
+      canvas.drawPath(
+        line,
+        Paint()
+          ..color = color.withOpacity(0.25)
+          ..strokeWidth = 5
+          ..style = PaintingStyle.stroke
+          ..strokeCap = StrokeCap.round
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 3),
+      );
+
+      // Ligne principale
+      canvas.drawPath(
+        line,
+        Paint()
+          ..color = color
+          ..strokeWidth = 2.2
+          ..style = PaintingStyle.stroke
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round,
+      );
+
+      // Point sur la dernière valeur
+      final last = offs.last;
+      canvas.drawCircle(last, 6, Paint()..color = color.withOpacity(0.20));
+      canvas.drawCircle(last, 3.2, Paint()..color = Colors.white);
+      canvas.drawCircle(last, 2.2, Paint()..color = color);
+    }
+
+    drawSeries(down, downColor);
+    drawSeries(up, upColor);
   }
 
   @override
