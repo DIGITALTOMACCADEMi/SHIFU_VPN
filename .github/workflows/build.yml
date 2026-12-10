@@ -1,0 +1,214 @@
+name: Build SHIFU VPN APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'zulu'
+          java-version: '17'
+
+      - name: Set up Go (for dnstt-client SlowDNS binary)
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.22'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: 'stable'
+          cache: true
+
+      - name: Regenerate Android Gradle & preserve custom Kotlin / Manifest
+        run: |
+          mkdir -p /tmp/xb_android_backup
+          cp -f android/app/src/main/AndroidManifest.xml /tmp/xb_android_backup/AndroidManifest.xml
+          if [ -f "android/app/src/main/kotlin/com/shifu/shifu_vpn/MainActivity.kt" ]; then
+            cp -f android/app/src/main/kotlin/com/shifu/shifu_vpn/MainActivity.kt /tmp/xb_android_backup/MainActivity.kt
+          fi
+
+          rm -rf android
+          flutter create . --org com.shifu --project-name shifu_vpn --platforms=android
+          flutter pub get
+
+          cp -f /tmp/xb_android_backup/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          if [ -f "/tmp/xb_android_backup/MainActivity.kt" ]; then
+            mkdir -p android/app/src/main/kotlin/com/shifu/shifu_vpn
+            cp -f /tmp/xb_android_backup/MainActivity.kt android/app/src/main/kotlin/com/shifu/shifu_vpn/MainActivity.kt
+          fi
+
+      - name: Build dnstt-client for Android (arm64-v8a & armeabi-v7a)
+        run: |
+          rm -rf /tmp/dnstt_src
+          git clone --depth 1 https://www.bamsoftware.com/git/dnstt.git /tmp/dnstt_src || \
+            git clone --depth 1 https://repo.or.cz/dnstt.git /tmp/dnstt_src || \
+            git clone --depth 1 https://github.com/Mygod/dnstt.git /tmp/dnstt_src
+
+          mkdir -p android/app/src/main/jniLibs/arm64-v8a
+          mkdir -p android/app/src/main/jniLibs/armeabi-v7a
+          rm -f android/app/src/main/jniLibs/arm64-v8a/.gitkeep
+          rm -f android/app/src/main/jniLibs/armeabi-v7a/.gitkeep
+
+          OUT_ARM64="$PWD/android/app/src/main/jniLibs/arm64-v8a/libdnstt.so"
+          OUT_ARM32="$PWD/android/app/src/main/jniLibs/armeabi-v7a/libdnstt.so"
+
+          cd /tmp/dnstt_src/dnstt-client
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o "$OUT_ARM64" .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -trimpath -ldflags="-s -w" -o "$OUT_ARM32" .
+
+          chmod 755 "$OUT_ARM64" "$OUT_ARM32"
+          ls -lh "$OUT_ARM64" "$OUT_ARM32"
+          file "$OUT_ARM64" "$OUT_ARM32" || true
+
+      - name: Enable legacy jniLibs packaging for executable libdnstt.so
+        run: |
+          python3 << 'PY'
+          import pathlib, re
+
+          for gradle_path in [
+              pathlib.Path("android/app/build.gradle"),
+              pathlib.Path("android/app/build.gradle.kts"),
+          ]:
+              if not gradle_path.exists():
+                  continue
+              txt = gradle_path.read_text(encoding="utf-8")
+              is_kts = gradle_path.name.endswith(".kts")
+
+              # Force compileSdk 35 (plugins require it)
+              if is_kts:
+                  if re.search(r"compileSdk\s*=", txt):
+                      txt = re.sub(r"compileSdk\s*=\s*\d+", "compileSdk = 35", txt)
+                  else:
+                      txt = re.sub(r"(android\s*\{)", r"\1\n    compileSdk = 35\n", txt, count=1)
+              else:
+                  if re.search(r"compileSdkVersion\s+", txt):
+                      txt = re.sub(r"compileSdkVersion\s+\d+", "compileSdkVersion 35", txt)
+                  elif re.search(r"compileSdk\s+", txt):
+                      txt = re.sub(r"compileSdk\s+\d+", "compileSdk 35", txt)
+                  else:
+                      txt = re.sub(r"(android\s*\{)", r"\1\n    compileSdkVersion 35\n", txt, count=1)
+
+              if "useLegacyPackaging" not in txt:
+                  block = (
+                      "\n    packaging {\n        jniLibs {\n            useLegacyPackaging = true\n        }\n    }\n"
+                      if is_kts
+                      else "\n    packagingOptions {\n        jniLibs {\n            useLegacyPackaging = true\n        }\n    }\n"
+                  )
+                  txt = re.sub(r"(android\s*\{)", r"\1" + block, txt, count=1)
+              gradle_path.write_text(txt, encoding="utf-8")
+              print(f"Configured compileSdk=35 + packaging in {gradle_path}")
+          PY
+
+      - name: Fix Dart type errors (attachPipeToSink + allowInvalid)
+        run: |
+          python3 << 'PY'
+          import pathlib, re
+
+          p = pathlib.Path("lib/main.dart")
+          txt = p.read_text(encoding="utf-8")
+
+          # 1. Supprimer allowInvalid: true (Dart récent)
+          txt = re.sub(r",\s*allowInvalid\s*:\s*true", "", txt)
+          txt = re.sub(r"allowInvalid\s*:\s*true\s*,", "", txt)
+          txt = re.sub(r"allowInvalid\s*:\s*true", "", txt)
+
+          # 2. Casts sur les appels attachPipeToSink (le vrai problème)
+          replacements = [
+              ("attachPipeToSink(localClient,", "attachPipeToSink(localClient as dynamic,"),
+              ("attachPipeToSink(localClient ,", "attachPipeToSink(localClient as dynamic,"),
+              ("attachPipeToSink(sshChannel.sink,", "attachPipeToSink(sshChannel.sink as dynamic,"),
+              ("attachPipeToSink(sshChannel.sink ,", "attachPipeToSink(sshChannel.sink as dynamic,"),
+              ("attachPipeToSink(_NullStreamSink(),", "attachPipeToSink(_NullStreamSink() as dynamic,"),
+          ]
+          for old, new in replacements:
+              txt = txt.replace(old, new)
+
+          # Regex de sécurité pour n'importe quel autre appel
+          def cast_attach(m):
+              prefix = m.group(1)
+              arg = m.group(2)
+              if "as dynamic" in m.group(0):
+                  return m.group(0)
+              return f"{prefix}{arg} as dynamic,"
+
+          txt = re.sub(
+              r"(attachPipeToSink\(\s*)([a-zA-Z0-9_\.]+)\s*,",
+              cast_attach,
+              txt
+          )
+
+          # 3. Rendre la signature de la méthode plus tolérante (optionnel mais utile)
+          txt = re.sub(
+              r"void\s+attachPipeToSink\s*\(\s*StreamSink<Uint8List>\s+sink",
+              "void attachPipeToSink(dynamic sink",
+              txt
+          )
+
+          p.write_text(txt, encoding="utf-8")
+          print(" Patch appliqué avec succès (attachPipeToSink + allowInvalid)")
+          PY
+
+      - name: Force App Name to SHIFU VPN
+        run: |
+          sed -i 's/android:label="[^"]*"/android:label="SHIFU VPN"/g' android/app/src/main/AndroidManifest.xml
+          if [ -f "android/app/src/main/res/values/strings.xml" ]; then
+            sed -i 's/<string name="app_name">.*<\/string>/<string name="app_name">SHIFU VPN<\/string>/g' android/app/src/main/res/values/strings.xml
+          fi
+          echo "Nom de l'application forcé à : SHIFU VPN"
+          grep android:label android/app/src/main/AndroidManifest.xml || true
+
+      - name: Generate custom launcher icons
+        run: |
+          if [ -f "assets/logo.png" ]; then
+            echo "Logo trouvé → génération des icônes..."
+            dart run flutter_launcher_icons
+          else
+            echo " assets/logo.png introuvable"
+          fi
+
+      - name: Build APK Release (split per ABI)
+        run: |
+          flutter build apk --release \
+            --split-per-abi \
+            --target-platform android-arm,android-arm64 \
+            --obfuscate \
+            --split-debug-info=build/app/outputs/symbols
+
+      - name: List APK sizes (no limit)
+        run: |
+          ls -lh build/app/outputs/flutter-apk/ || true
+          for apk in build/app/outputs/flutter-apk/app-*-release.apk; do
+            if [ -f "$apk" ]; then
+              size_mb=$(du -m "$apk" | cut -f1)
+              echo "$apk → ${size_mb} MB"
+            fi
+          done
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+            build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
+          tag_name: v${{ github.run_number }}
+          name: SHIFU VPN v${{ github.run_number }}
+          generate_release_notes: true
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          
