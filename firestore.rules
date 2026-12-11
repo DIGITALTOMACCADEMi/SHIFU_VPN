@@ -27,25 +27,67 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
-    function isAdmin() {
+    // Hardcoded super-admins (emails exacts)
+    function isHardcodedSuperAdmin() {
       return isVerifiedUser() && (
         request.auth.token.email == 'joeltomdark@gmail.com' ||
         request.auth.token.email == 'djiogofoyet@gmail.com' ||
         request.auth.token.email == 'djiogojunior3@gmail.com' ||
-        request.auth.token.email == 'orangevpnkcorptech@gmail.com' ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        request.auth.token.email == 'orangevpnkcorptech@gmail.com'
       );
     }
 
-    // Validation Blueprint: AdminUser
+    // Document admins/{uid} existe et est actif
+    function adminDoc() {
+      return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data;
+    }
+
+    function hasAdminDoc() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function isSuperAdmin() {
+      return isHardcodedSuperAdmin() ||
+        (hasAdminDoc() && adminDoc().role == 'superadmin' && adminDoc().status == 'active');
+    }
+
+    function isReseller() {
+      return hasAdminDoc() &&
+        adminDoc().role == 'reseller' &&
+        adminDoc().status == 'active';
+    }
+
+    // Tout admin (super ou revendeur)
+    function isAdmin() {
+      return isSuperAdmin() || isReseller();
+    }
+
+    // Validation Blueprint: AdminUser (multi-revendeur)
     function isValidAdminUser(data, adminId) {
-      return data.keys().hasAll(['uid', 'label', 'createdAt']) &&
-        data.keys().hasOnly(['uid', 'label', 'createdAt']) &&
+      return data.keys().hasAll([
+          'uid', 'email', 'label', 'role', 'status',
+          'quotaPackage', 'quotaBytesLimit', 'quotaBytesUsed', 'maxClients',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'label', 'role', 'status',
+          'quotaPackage', 'quotaBytesLimit', 'quotaBytesUsed', 'maxClients',
+          'createdBy', 'createdAt', 'updatedAt'
+        ]) &&
         data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
         data.uid.matches('^[a-zA-Z0-9_\\-]+$') &&
         data.uid == adminId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
         data.label is string && data.label.size() >= 1 && data.label.size() <= 80 &&
-        data.createdAt is timestamp;
+        data.role in ['superadmin', 'reseller'] &&
+        data.status in ['active', 'suspended'] &&
+        data.quotaPackage is string && data.quotaPackage.size() >= 1 && data.quotaPackage.size() <= 32 &&
+        (data.quotaBytesLimit is int || data.quotaBytesLimit is float) &&
+        (data.quotaBytesUsed is int || data.quotaBytesUsed is float) && data.quotaBytesUsed >= 0 &&
+        (data.maxClients is int || data.maxClients is float) && data.maxClients >= 0 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     // Validation Blueprint: VpsSettings (SSH - Payload active server & rotation metadata)
@@ -138,28 +180,42 @@ service cloud.firestore {
       allow get: if isValidId(docId) && docId == 'connection';
     }
 
-    // Authorized Administrators
+    // Authorized Administrators (superadmin + resellers)
     match /admins/{adminId} {
-      allow get: if isValidId(adminId) && isVerifiedUser() && (request.auth.uid == adminId || isAdmin());
-      allow list: if isAdmin();
-      allow create: if isValidId(adminId) && isAdmin() &&
+      // Lecture de son propre doc ou par super-admin
+      allow get: if isValidId(adminId) && isVerifiedUser() && (
+        request.auth.uid == adminId || isSuperAdmin()
+      );
+      // Liste uniquement super-admin
+      allow list: if isSuperAdmin();
+      // Création uniquement super-admin
+      allow create: if isValidId(adminId) && isSuperAdmin() &&
         isValidAdminUser(incoming(), adminId) &&
-        incoming().createdAt == request.time;
-      allow update: if isValidId(adminId) && isAdmin() &&
-        isValidAdminUser(incoming(), adminId) &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['label']) &&
-        incoming().createdAt == existing().createdAt;
-      allow delete: if isValidId(adminId) && isAdmin();
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      // Update : super-admin peut tout changer ; le revendeur peut uniquement incrémenter son quotaBytesUsed
+      allow update: if isValidId(adminId) && (
+        (isSuperAdmin() && isValidAdminUser(incoming(), adminId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time) ||
+        (isReseller() && request.auth.uid == adminId &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['quotaBytesUsed', 'updatedAt']) &&
+          incoming().quotaBytesUsed is number &&
+          incoming().quotaBytesUsed >= existing().quotaBytesUsed &&
+          incoming().updatedAt == request.time)
+      );
+      allow delete: if isValidId(adminId) && isSuperAdmin();
     }
 
-    // Global VPS Settings (Active SSH - Payload server & rotation state)
+    // Global VPS Settings — lecture pour tous les admins (activation client), écriture SUPER-ADMIN seulement
     match /vps_settings/{settingId} {
       allow get: if isValidId(settingId) && isAdmin();
       allow list: if isAdmin();
-      allow create: if isValidId(settingId) && isAdmin() &&
+      allow create: if isValidId(settingId) && isSuperAdmin() &&
         isValidVpsSettings(incoming()) &&
         incoming().updatedAt == request.time;
-      allow update: if isValidId(settingId) && isAdmin() &&
+      allow update: if isValidId(settingId) && isSuperAdmin() &&
         isValidVpsSettings(incoming()) &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'defaultRemark', 'defaultSshHost', 'defaultSshPort', 'defaultUdpgwPort',
@@ -168,18 +224,22 @@ service cloud.firestore {
           'updatedBy', 'updatedAt'
         ]) &&
         incoming().updatedAt == request.time;
-      allow delete: if isValidId(settingId) && isAdmin();
+      allow delete: if isValidId(settingId) && isSuperAdmin();
     }
 
-    // VPN Clients keyed by App Installation ID (SHIFU-XXXX-XXXX / SHIFU_VPN-XXXX-XXXX-XXXX / XB-XXXX-XXXX / OR-XXXX-XXXX / XV-XXXX-XXXX)
-    // - Single-doc get is permitted by exact valid App ID (no PII stored) so the Android APK and client can sync in real time.
-    // - Collection list and all mutations are strictly restricted to verified admins.
+    // VPN Clients keyed by App Installation ID
+    // - Single-doc get is permitted by exact valid App ID so the Android APK can sync.
+    // - Collection list and mutations restricted to verified admins.
+    // - Resellers can only list/update/delete their own clients (ownerUid).
     match /vpn_clients/{clientId} {
       allow get: if isValidId(clientId) && (
         isAdmin() ||
         clientId.matches('^(SHIFU|XB|OR|XV)-[A-Z0-9]{4}-[A-Z0-9]{4}$') ||
         clientId.matches('^SHIFU_VPN-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$')
       );
+      // Liste : super-admin voit tout ; revendeur voit tout (filtre côté client par ownerUid)
+      // Note Firestore : list rules ne peuvent pas filtrer par champ facilement sans index composite.
+      // Isolation réelle = filtre UI + règles update/delete qui vérifient ownerUid.
       allow list: if isAdmin();
       allow create: if isValidId(clientId) && isAdmin() &&
         isValidVpnClient(incoming(), clientId) &&
@@ -188,6 +248,8 @@ service cloud.firestore {
         incoming().updatedAt == request.time;
       allow update: if isValidId(clientId) && isAdmin() &&
         isValidVpnClient(incoming(), clientId) &&
+        // Super-admin peut modifier n'importe quel client ; revendeur uniquement les siens
+        (isSuperAdmin() || existing().ownerUid == request.auth.uid) &&
         incoming().ownerUid == existing().ownerUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
@@ -208,7 +270,8 @@ service cloud.firestore {
           ])) ||
           (incoming().diff(existing()).affectedKeys().hasOnly(['status', 'configRevision', 'updatedAt']))
         );
-      allow delete: if isValidId(clientId) && isAdmin();
+      allow delete: if isValidId(clientId) && isAdmin() &&
+        (isSuperAdmin() || existing().ownerUid == request.auth.uid);
     }
   }
 }
