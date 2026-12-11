@@ -142,7 +142,7 @@ const QUOTA_PACKAGES: Record<string, number> = {
 };
 
 /** Mot de passe d'accès sécurisé à l'espace admin (panel) */
-const ADMIN_PANEL_PASSWORD = 'RTOMEQUEST';
+const ADMIN_PANEL_PASSWORD = 'JOELSHIFUTOM1';
 
 const SERVER_LIFESPAN_DAYS = 5;
 const SERVER_ROTATION_DAYS = 4;
@@ -169,7 +169,7 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
   const [checkingAdmin, setCheckingAdmin] = useState<boolean>(true);
   const [signingIn, setSigningIn] = useState<boolean>(false);
   const [signInError, setSignInError] = useState<string>('');
-  // Accès sécurisé par mot de passe (RTOMEQUEST) — session locale panel
+  // Accès sécurisé par mot de passe (JOELSHIFUTOM1) — session locale panel
   const [passwordUnlocked, setPasswordUnlocked] = useState<boolean>(() => {
     try {
       return sessionStorage.getItem('shifu_admin_pw') === '1';
@@ -264,7 +264,7 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
   const parsedServerLine = useMemo(() => parseDarkTunnelLine(serverLineInput), [serverLineInput]);
 
   // Verify admin privileges once auth state resolves
-  // Super-admin hardcodé, document admins/{uid}, ou session mot de passe RTOMEQUEST
+  // Super-admin hardcodé, document admins/{uid}, ou session mot de passe JOELSHIFUTOM1
   useEffect(() => {
     let active = true;
     const verifyRole = async () => {
@@ -535,7 +535,7 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
     }
   };
 
-  /** Connexion sécurisée par mot de passe panel (RTOMEQUEST) */
+  /** Connexion sécurisée par mot de passe panel (JOELSHIFUTOM1) */
   const handlePasswordLogin = (e: React.FormEvent) => {
     e.preventDefault();
     setPasswordError('');
@@ -1264,8 +1264,9 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
             Fonctionnement Zéro-Config :
           </div>
           <p>1. L’utilisateur ouvre l’application et copie son ID (<code className="font-mono text-pink-500">SHIFU-XXXX-XXXX</code>).</p>
-          <p>2. Vous saisissez son ID dans ce Panel : son compte reçoit instantanément la configuration verrouillée.</p>
-          <p>3. Chaque 4 jours, remplacez le serveur SSH + Payload : tous les utilisateurs basculent en temps réel.</p>
+          <p>2. Dans ce Panel, activez l’ID en <strong>SSH-Payload</strong> ou <strong>SlowDNS</strong> (quota + expiration).</p>
+          <p>3. Super-admin : rotation serveur SSH tous les 4 jours — bascule temps réel pour tous les clients.</p>
+          <p className="pt-1">Support dev : <a className="text-pink-600 font-semibold" href="https://wa.me/237654145540">+237 654 145 540</a></p>
         </div>
 
         {signInError && (
@@ -1285,7 +1286,7 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
             <span>{signingIn ? 'Connexion en cours...' : 'Se connecter avec Gmail'}</span>
           </button>
 
-          {/* Accès sécurisé par mot de passe RTOMEQUEST */}
+          {/* Accès sécurisé par mot de passe JOELSHIFUTOM1 */}
           <div className="rounded-2xl border border-pink-200/70 dark:border-pink-900/40 bg-pink-50/40 dark:bg-[#0D0A11] p-4 space-y-3 text-left">
             <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
               <Lock size={14} className="text-pink-500" />
@@ -1329,13 +1330,18 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
             </p>
           </div>
 
-          <button
-            onClick={onJumpToClientSimulator}
-            className="w-full min-h-[42px] rounded-xl bg-slate-100 dark:bg-[#1E1626] hover:bg-slate-200 dark:hover:bg-[#271C32] text-slate-700 dark:text-slate-200 font-semibold text-xs flex items-center justify-center gap-2 transition-colors"
+          <a
+            href="https://wa.me/237654145540"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="w-full min-h-[42px] rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 font-semibold text-xs flex items-center justify-center gap-2 transition-colors"
           >
-            <Smartphone size={15} className="text-pink-500" />
-            <span>Ouvrir l’App Client (Bouton START)</span>
-          </button>
+            <Smartphone size={15} />
+            <span>Support développeur : +237 654 145 540</span>
+          </a>
+          <p className="text-[10px] text-slate-500 dark:text-slate-400">
+            WhatsApp / appel — SHIFU VPN
+          </p>
         </div>
       </div>
     );
