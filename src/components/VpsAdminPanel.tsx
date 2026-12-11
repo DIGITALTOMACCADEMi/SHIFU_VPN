@@ -65,6 +65,8 @@ import {
 
 export type VpnProtocol = 'SSH-PAYLOAD' | 'SLOWDNS';
 
+export type AdminRole = 'superadmin' | 'reseller';
+
 export interface VpnClientRecord {
   clientId: string;
   clientName: string;
@@ -96,6 +98,21 @@ export interface VpnClientRecord {
   updatedAt?: Timestamp | null;
 }
 
+export interface AdminRecord {
+  uid: string;
+  email: string;
+  label: string;
+  role: AdminRole;
+  status: 'active' | 'suspended';
+  quotaPackage: string;
+  quotaBytesLimit: number; // -1 = unlimited
+  quotaBytesUsed: number;
+  maxClients: number; // 0 = unlimited
+  createdBy?: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
 interface VpsAdminPanelProps {
   user: User | null;
   authReady: boolean;
@@ -104,11 +121,25 @@ interface VpsAdminPanelProps {
   onJumpToClientSimulator: () => void;
 }
 
-const ADMIN_EMAILS = [
+/** Emails super-admin hardcodés (admin principal) */
+const SUPER_ADMIN_EMAILS = [
   'joeltomdark@gmail.com',
   'djiogofoyet@gmail.com',
   'djiogojunior3@gmail.com',
+  'orangevpnkcorptech@gmail.com',
 ];
+
+/** Rétrocompat — mêmes emails */
+const ADMIN_EMAILS = SUPER_ADMIN_EMAILS;
+
+/** Packages de quotas prédéfinis pour les revendeurs */
+const QUOTA_PACKAGES: Record<string, number> = {
+  unlimited: -1,
+  '100gb': 100 * 1024 * 1024 * 1024,
+  '200gb': 200 * 1024 * 1024 * 1024,
+  '500gb': 500 * 1024 * 1024 * 1024,
+  '1tb': 1024 * 1024 * 1024 * 1024,
+};
 
 /** Mot de passe d'accès sécurisé à l'espace admin (panel) */
 const ADMIN_PANEL_PASSWORD = 'RTOMEQUEST';
@@ -149,6 +180,20 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
   const [passwordInput, setPasswordInput] = useState<string>('');
   const [passwordError, setPasswordError] = useState<string>('');
   const [showPassword, setShowPassword] = useState<boolean>(false);
+
+  // Multi-revendeur : rôle + document admin + liste revendeurs
+  const [adminRole, setAdminRole] = useState<AdminRole | null>(null);
+  const [myAdminDoc, setMyAdminDoc] = useState<AdminRecord | null>(null);
+  const [resellers, setResellers] = useState<AdminRecord[]>([]);
+  const [loadingResellers, setLoadingResellers] = useState<boolean>(false);
+  const [resellerEmail, setResellerEmail] = useState<string>('');
+  const [resellerLabel, setResellerLabel] = useState<string>('');
+  const [resellerUid, setResellerUid] = useState<string>('');
+  const [resellerPackage, setResellerPackage] = useState<string>('200gb');
+  const [resellerCustomGb, setResellerCustomGb] = useState<string>('100');
+  const [resellerMaxClients, setResellerMaxClients] = useState<number>(0);
+  const [creatingReseller, setCreatingReseller] = useState<boolean>(false);
+  const [confirmSuspendUid, setConfirmSuspendUid] = useState<string | null>(null);
 
   // Active Master Server state (already ordered for one-click user activation & 4-day rotation)
   const [activeRemark, setActiveRemark] = useState<string>(DEFAULT_SSH_REMARK);
@@ -219,7 +264,7 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
   const parsedServerLine = useMemo(() => parseDarkTunnelLine(serverLineInput), [serverLineInput]);
 
   // Verify admin privileges once auth state resolves
-  // Autorise : email admin Google OU session mot de passe RTOMEQUEST
+  // Super-admin hardcodé, document admins/{uid}, ou session mot de passe RTOMEQUEST
   useEffect(() => {
     let active = true;
     const verifyRole = async () => {
@@ -228,29 +273,54 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
       if (!user) {
         if (active) {
           setIsAdminVerified(passwordUnlocked);
+          setAdminRole(passwordUnlocked ? 'superadmin' : null);
+          setMyAdminDoc(null);
           setCheckingAdmin(false);
         }
         return;
       }
 
       setCheckingAdmin(true);
-      if (user.emailVerified && user.email && ADMIN_EMAILS.includes(user.email.toLowerCase())) {
+      const email = (user.email || '').toLowerCase();
+
+      // 1) Super-admin hardcodé
+      if (user.emailVerified && SUPER_ADMIN_EMAILS.includes(email)) {
         if (active) {
           setIsAdminVerified(true);
+          setAdminRole('superadmin');
+          setMyAdminDoc(null);
           setCheckingAdmin(false);
         }
         return;
       }
 
+      // 2) Document admins/{uid}
       try {
-        const adminDoc = await getDoc(doc(db, 'admins', user.uid));
+        const adminSnap = await getDoc(doc(db, 'admins', user.uid));
         if (active) {
-          setIsAdminVerified(user.emailVerified && adminDoc.exists());
+          if (adminSnap.exists()) {
+            const d = adminSnap.data() as AdminRecord;
+            if (d.status === 'active' && (d.role === 'superadmin' || d.role === 'reseller')) {
+              setIsAdminVerified(true);
+              setAdminRole(d.role);
+              setMyAdminDoc({ ...d, uid: user.uid });
+            } else {
+              setIsAdminVerified(false);
+              setAdminRole(null);
+              setMyAdminDoc(null);
+            }
+          } else {
+            setIsAdminVerified(false);
+            setAdminRole(null);
+            setMyAdminDoc(null);
+          }
           setCheckingAdmin(false);
         }
       } catch {
         if (active) {
           setIsAdminVerified(false);
+          setAdminRole(null);
+          setMyAdminDoc(null);
           setCheckingAdmin(false);
         }
       }
@@ -358,7 +428,14 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
           const tb = b.updatedAt && typeof b.updatedAt.toMillis === 'function' ? b.updatedAt.toMillis() : 0;
           return tb - ta;
         });
-        setClients(list);
+
+        // Revendeur : uniquement ses propres clients
+        let filtered = list;
+        if (adminRole === 'reseller' && user) {
+          filtered = list.filter((c) => c.ownerUid === user.uid);
+        }
+
+        setClients(filtered);
         setLoadingClients(false);
       },
       (err) => {
@@ -371,7 +448,36 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
       unsubSettings();
       unsubClients();
     };
-  }, [authReady, user, isAdminVerified, touchedServerEditor]);
+  }, [authReady, user, isAdminVerified, touchedServerEditor, adminRole]);
+
+  // Super-admin : charger la liste des revendeurs en temps réel
+  useEffect(() => {
+    if (!authReady || !user || !isAdminVerified || adminRole !== 'superadmin') {
+      setResellers([]);
+      return;
+    }
+
+    setLoadingResellers(true);
+    const unsub = onSnapshot(
+      collection(db, 'admins'),
+      (snapshot) => {
+        const list: AdminRecord[] = snapshot.docs
+          .map((d) => {
+            const data = d.data() as AdminRecord;
+            return { ...data, uid: d.id };
+          })
+          .filter((a) => a.role === 'reseller');
+        list.sort((a, b) => (a.label || a.email || '').localeCompare(b.label || b.email || ''));
+        setResellers(list);
+        setLoadingResellers(false);
+      },
+      (err) => {
+        setLoadingResellers(false);
+        handleFirestoreError(err, OperationType.LIST, 'admins');
+      }
+    );
+    return () => unsub();
+  }, [authReady, user, isAdminVerified, adminRole]);
 
   // Server Age & 4-day rotation warning computation
   const serverCycleStats = useMemo(() => {
@@ -568,8 +674,29 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
           : 22,
     };
 
+    // Contrôle quota revendeur avant activation
+    if (adminRole === 'reseller' && myAdminDoc) {
+      const limit = myAdminDoc.quotaBytesLimit ?? -1;
+      const used = myAdminDoc.quotaBytesUsed ?? 0;
+      if (limit >= 0 && quotaBytes > 0) {
+        if (used + quotaBytes > limit) {
+          setFormError(
+            `Quota insuffisant. Restant : ${formatBytes(Math.max(0, limit - used))}. ` +
+              `Vous demandez ${formatBytes(quotaBytes)}.`
+          );
+          return;
+        }
+      }
+      if (myAdminDoc.maxClients > 0) {
+        const myCount = clients.filter((c) => c.ownerUid === user!.uid).length;
+        if (myCount >= myAdminDoc.maxClients) {
+          setFormError(`Limite de clients atteinte (${myAdminDoc.maxClients}).`);
+          return;
+        }
+      }
+    }
+
     setSubmittingClient(true);
-    const docPath = `vpn_clients/${cleanId}`;
     try {
       const existingSnap = await getDoc(doc(db, 'vpn_clients', cleanId));
 
@@ -630,6 +757,23 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
         onShowToast(
           `Compte ${cleanId} activé (${protocolInput}) ! Config envoyée vers l'APK.`
         );
+
+        // Incrémenter l'usage quota du revendeur (nouveaux clients uniquement)
+        if (adminRole === 'reseller' && myAdminDoc && quotaBytes > 0 && user) {
+          try {
+            await updateDoc(doc(db, 'admins', user.uid), {
+              quotaBytesUsed: (myAdminDoc.quotaBytesUsed || 0) + quotaBytes,
+              updatedAt: serverTimestamp(),
+            });
+            setMyAdminDoc((prev) =>
+              prev
+                ? { ...prev, quotaBytesUsed: (prev.quotaBytesUsed || 0) + quotaBytes }
+                : prev
+            );
+          } catch {
+            // non bloquant
+          }
+        }
       }
 
       setClientIdInput('');
@@ -638,15 +782,87 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
       const msg = err instanceof Error ? err.message : String(err);
       setFormError(`Erreur d'activation : ${msg}`);
       onShowToast(`Échec de l'activation : ${msg}`);
-      handleFirestoreError(err, OperationType.WRITE, docPath);
+      handleFirestoreError(err, OperationType.WRITE, `vpn_clients/${cleanId}`);
     } finally {
       setSubmittingClient(false);
+    }
+  };
+
+  // Super-admin : créer un revendeur
+  const handleCreateReseller = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!user || adminRole !== 'superadmin') return;
+
+    const uid = resellerUid.trim();
+    if (!uid || uid.length < 10) {
+      onShowToast('UID Firebase du revendeur invalide');
+      return;
+    }
+
+    const limit =
+      resellerPackage === 'custom'
+        ? Math.round(parseFloat(resellerCustomGb) * 1024 * 1024 * 1024)
+        : QUOTA_PACKAGES[resellerPackage] ?? -1;
+
+    setCreatingReseller(true);
+    try {
+      await setDoc(doc(db, 'admins', uid), {
+        uid,
+        email: resellerEmail.trim().toLowerCase(),
+        label: resellerLabel.trim() || resellerEmail.trim(),
+        role: 'reseller',
+        status: 'active',
+        quotaPackage: resellerPackage,
+        quotaBytesLimit: limit,
+        quotaBytesUsed: 0,
+        maxClients: Math.max(0, resellerMaxClients),
+        createdBy: user.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      onShowToast('Revendeur créé avec succès');
+      setResellerEmail('');
+      setResellerLabel('');
+      setResellerUid('');
+      setResellerPackage('200gb');
+      setResellerMaxClients(0);
+    } catch (err) {
+      console.error(err);
+      onShowToast('Erreur création revendeur');
+      handleFirestoreError(err, OperationType.WRITE, `admins/${uid}`);
+    } finally {
+      setCreatingReseller(false);
+    }
+  };
+
+  // Super-admin : suspendre / réactiver un revendeur
+  const handleToggleResellerStatus = async (reseller: AdminRecord) => {
+    if (adminRole !== 'superadmin') return;
+    const next = reseller.status === 'active' ? 'suspended' : 'active';
+    try {
+      await updateDoc(doc(db, 'admins', reseller.uid), {
+        status: next,
+        updatedAt: serverTimestamp(),
+      });
+      onShowToast(
+        next === 'suspended'
+          ? `Revendeur ${reseller.label || reseller.email} suspendu`
+          : `Revendeur ${reseller.label || reseller.email} réactivé`
+      );
+      setConfirmSuspendUid(null);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `admins/${reseller.uid}`);
     }
   };
 
   // ACTION 2: Replace Server (Every 4 days) -> Update master server & push real-time notification + new credentials to ALL active users
   const handleValidateNewServer = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (adminRole !== 'superadmin') {
+      setServerFormError('Seuls les super-admins peuvent remplacer le serveur.');
+      onShowToast('Action réservée au super-admin.');
+      return;
+    }
     if (!user) {
       setServerFormError('Connectez-vous avec votre compte Google administrateur pour enregistrer le serveur.');
       onShowToast('Connexion Google administrateur requise pour enregistrer.');
@@ -1135,8 +1351,14 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
           Accès réservé à l’administrateur
         </h2>
         <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-          Le compte <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">{user.email}</span> n’est pas autorisé à administrer SHIFU VPN.
+          Le compte <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">{user?.email}</span> n’est pas autorisé à administrer SHIFU VPN.
         </p>
+        {user?.uid && (
+          <div className="rounded-xl bg-slate-50 dark:bg-[#1E1626] border border-slate-200 dark:border-slate-700 p-3 text-left">
+            <p className="text-[10px] text-slate-500 mb-1 font-semibold uppercase tracking-wider">UID Firebase (à envoyer à l’admin principal)</p>
+            <p className="font-mono text-xs text-pink-600 dark:text-pink-400 break-all select-all">{user.uid}</p>
+          </div>
+        )}
         <div className="flex flex-wrap gap-2.5 justify-center pt-1">
           <button
             onClick={async () => {
@@ -1175,9 +1397,29 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
               <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold uppercase tracking-wider">
                 En ligne
               </span>
+              {adminRole === 'superadmin' && (
+                <span className="px-2 py-0.5 rounded-md bg-violet-500/15 text-violet-600 dark:text-violet-400 text-[10px] font-bold uppercase tracking-wider">
+                  Super-Admin
+                </span>
+              )}
+              {adminRole === 'reseller' && (
+                <span className="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[10px] font-bold uppercase tracking-wider">
+                  Revendeur
+                </span>
+              )}
             </div>
             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
               Session : <span className="font-mono font-semibold text-pink-600 dark:text-pink-400">{user?.email || 'Mode mot de passe'}</span>
+              {adminRole === 'reseller' && myAdminDoc && (
+                <span className="ml-2">
+                  · Quota :{' '}
+                  <span className="font-semibold text-pink-600">
+                    {myAdminDoc.quotaBytesLimit < 0
+                      ? 'Illimité'
+                      : `${formatBytes(myAdminDoc.quotaBytesUsed || 0)} / ${formatBytes(myAdminDoc.quotaBytesLimit)}`}
+                  </span>
+                </span>
+              )}
             </p>
           </div>
         </div>
@@ -1278,6 +1520,7 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
           </div>
         </div>
 
+        {adminRole === 'superadmin' && (
         <div
           className={`rounded-2xl border p-4 flex items-center justify-between ${
             serverCycleStats.isExpired
@@ -1313,6 +1556,7 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
             <Clock size={19} />
           </div>
         </div>
+        )}
       </div>
 
       {/* Main 12-Col Grid */}
@@ -1610,7 +1854,8 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
             </button>
           </form>
 
-          {/* CARD 2: 4-Day Server Replacement Interface */}
+          {/* CARD 2: 4-Day Server Replacement — SUPER-ADMIN uniquement */}
+          {adminRole === 'superadmin' && (
           <form
             onSubmit={handleValidateNewServer}
             className="rounded-2xl bg-white dark:bg-[#15101A] border border-pink-200/70 dark:border-pink-900/35 p-5 shadow-sm space-y-4"
@@ -1805,6 +2050,173 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
               Ce token peut être importé dans l’APK (menu ⋮ → Importer le token admin) pour activer un utilisateur sans passer par l’ID, ou partagé pour une activation manuelle.
             </p>
           </form>
+          )}
+
+          {/* CARD 3: Gestion des revendeurs — SUPER-ADMIN uniquement */}
+          {adminRole === 'superadmin' && (
+            <div className="rounded-2xl bg-white dark:bg-[#15101A] border border-violet-200/70 dark:border-violet-900/35 p-5 shadow-sm space-y-4">
+              <div className="flex items-center gap-2 pb-3 border-b border-violet-100 dark:border-violet-950/60">
+                <Users size={18} className="text-violet-500" />
+                <div>
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-white">
+                    Gestion des Revendeurs
+                  </h2>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                    Créer des panneaux pour d’autres revendeurs avec quotas personnalisés
+                  </p>
+                </div>
+              </div>
+
+              <form onSubmit={handleCreateReseller} className="space-y-3">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      UID Firebase du revendeur *
+                    </label>
+                    <input
+                      type="text"
+                      value={resellerUid}
+                      onChange={(e) => setResellerUid(e.target.value)}
+                      placeholder="Copié depuis la page « non autorisé »"
+                      className="w-full min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D0A11] px-3 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/40"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Email Gmail
+                    </label>
+                    <input
+                      type="email"
+                      value={resellerEmail}
+                      onChange={(e) => setResellerEmail(e.target.value)}
+                      placeholder="revendeur@gmail.com"
+                      className="w-full min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D0A11] px-3 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/40"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Label / Boutique
+                    </label>
+                    <input
+                      type="text"
+                      value={resellerLabel}
+                      onChange={(e) => setResellerLabel(e.target.value)}
+                      placeholder="Boutique Douala"
+                      className="w-full min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D0A11] px-3 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/40"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Package quota
+                    </label>
+                    <select
+                      value={resellerPackage}
+                      onChange={(e) => setResellerPackage(e.target.value)}
+                      className="w-full min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D0A11] px-3 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/40"
+                    >
+                      <option value="unlimited">Illimité</option>
+                      <option value="100gb">100 Go</option>
+                      <option value="200gb">200 Go</option>
+                      <option value="500gb">500 Go</option>
+                      <option value="1tb">1 To</option>
+                      <option value="custom">Personnalisé (Go)</option>
+                    </select>
+                  </div>
+                  {resellerPackage === 'custom' && (
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                        Quota personnalisé (Go)
+                      </label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={resellerCustomGb}
+                        onChange={(e) => setResellerCustomGb(e.target.value)}
+                        className="w-full min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D0A11] px-3 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/40"
+                      />
+                    </div>
+                  )}
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                      Max clients (0 = illimité)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      value={resellerMaxClients}
+                      onChange={(e) => setResellerMaxClients(Math.max(0, parseInt(e.target.value) || 0))}
+                      className="w-full min-h-[40px] rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D0A11] px-3 text-sm focus:outline-none focus:ring-2 focus:ring-violet-500/40"
+                    />
+                  </div>
+                </div>
+                <button
+                  type="submit"
+                  disabled={creatingReseller}
+                  className="w-full min-h-[42px] rounded-xl bg-gradient-to-r from-violet-500 to-purple-600 hover:from-violet-600 hover:to-purple-700 disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-2 transition-all shadow-lg shadow-violet-500/20"
+                >
+                  <UserPlus size={16} />
+                  <span>{creatingReseller ? 'Création...' : 'Créer le revendeur'}</span>
+                </button>
+              </form>
+
+              {/* Liste des revendeurs */}
+              <div className="space-y-2 pt-2">
+                <p className="text-[11px] font-bold text-slate-600 dark:text-slate-300 uppercase tracking-wider">
+                  Revendeurs ({resellers.length})
+                </p>
+                {loadingResellers && (
+                  <p className="text-xs text-slate-500">Chargement...</p>
+                )}
+                {!loadingResellers && resellers.length === 0 && (
+                  <p className="text-xs text-slate-500">Aucun revendeur pour le moment.</p>
+                )}
+                {resellers.map((r) => (
+                  <div
+                    key={r.uid}
+                    className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0D0A11] p-3 flex flex-wrap items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-sm font-semibold text-slate-800 dark:text-slate-100 truncate">
+                        {r.label || r.email}
+                      </p>
+                      <p className="text-[11px] text-slate-500 font-mono truncate">{r.email}</p>
+                      <p className="text-[10px] text-slate-400 mt-0.5">
+                        Quota :{' '}
+                        {r.quotaBytesLimit < 0
+                          ? 'Illimité'
+                          : `${formatBytes(r.quotaBytesUsed || 0)} / ${formatBytes(r.quotaBytesLimit)}`}
+                        {r.maxClients > 0 ? ` · max ${r.maxClients} clients` : ''}
+                        {' · '}
+                        <span className={r.status === 'active' ? 'text-emerald-500' : 'text-rose-500'}>
+                          {r.status === 'active' ? 'Actif' : 'Suspendu'}
+                        </span>
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        confirmSuspendUid === r.uid
+                          ? handleToggleResellerStatus(r)
+                          : setConfirmSuspendUid(r.uid)
+                      }
+                      className={`min-h-[32px] px-3 rounded-lg text-[11px] font-semibold transition-colors ${
+                        r.status === 'active'
+                          ? 'bg-rose-500/10 text-rose-600 hover:bg-rose-500/20'
+                          : 'bg-emerald-500/10 text-emerald-600 hover:bg-emerald-500/20'
+                      }`}
+                    >
+                      {confirmSuspendUid === r.uid
+                        ? 'Confirmer ?'
+                        : r.status === 'active'
+                        ? 'Suspendre'
+                        : 'Réactiver'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* RIGHT COLUMN (7 cols): User Accounts Management */}
