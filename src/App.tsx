@@ -334,7 +334,7 @@ export default function App() {
       window.location.pathname === '/panel' ||
       new URLSearchParams(window.location.search).get('panel') === '1');
 
-  const [activeTab, setActiveTab] = useState<NavTab>(isInitialPanelRoute ? 'panel' : 'dashboard');
+  const [activeTab, setActiveTab] = useState<NavTab>('panel'); // Panel web = admin uniquement
 
   useEffect(() => {
     const onHashChange = () => {
@@ -1459,10 +1459,7 @@ export default function App() {
           {/* Primary Navigation (Desktop) — Logs button removed: swipe left to view Logs */}
           <nav className="hidden lg:flex items-center gap-5 text-sm font-medium" aria-label="Navigation principale">
             {[
-              { id: 'dashboard', label: 'Client VPN' },
-              { id: 'slowdns-config', label: 'SlowDNS Config' },
               { id: 'panel', label: 'Panel Admin VPS' },
-              { id: 'broadcast', label: 'Diffusion' },
             ].map((item) => {
               const active = activeTab === item.id;
               return (
@@ -2678,10 +2675,7 @@ export default function App() {
         className="lg:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-[#0A070D]/95 backdrop-blur-md border-t border-pink-200/70 dark:border-pink-900/35 px-2 py-1.5 flex items-center justify-around"
       >
         {[
-          { id: 'dashboard', label: 'Client VPN', icon: Shield },
-          { id: 'slowdns-config', label: 'SlowDNS', icon: Globe },
-          { id: 'panel', label: 'VPS Admin', icon: Server },
-          { id: 'hotspot', label: 'Hotspot', icon: Wifi },
+          { id: 'panel', label: 'Admin', icon: Server },
         ].map((item) => {
           const Icon = item.icon;
           const active = activeTab === item.id;
@@ -2758,7 +2752,7 @@ export default function App() {
                   <span>À propos</span>
                 </div>
                 <p className="text-slate-500 dark:text-slate-400">
-                  SHIFU VPN v{APP_VERSION} • Client VPN professionnel haute sécurité. POWERED : Joël tom • DEV : 654156650.
+                  SHIFU VPN v{APP_VERSION} • Panel Admin. POWERED : Joël tom • DEV : +237 654 145 540.
                 </p>
               </div>
             </div>
