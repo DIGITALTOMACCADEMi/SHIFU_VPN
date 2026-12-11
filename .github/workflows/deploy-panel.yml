@@ -1,0 +1,73 @@
+# Déploie le Panel Admin SHIFU VPN sur GitHub Pages
+# Lien final : https://<user>.github.io/<repo>/
+#
+# Une seule fois :
+# 1. Settings → Pages → Source = GitHub Actions
+# 2. Push sur main (ou lancer manuellement ce workflow)
+# 3. Le lien apparaît dans l’onglet Actions / Settings → Pages
+
+name: Deploy Panel (GitHub Pages)
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'index.html'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'vite.config.ts'
+      - 'tsconfig.json'
+      - '.github/workflows/deploy-panel.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci || npm install
+
+      - name: Build panel (base path = /REPO_NAME/)
+        env:
+          # Pour un site projet : /nom-du-repo/
+          # Pour un site utilisateur (repo = username.github.io) : laisser vide → /
+          VITE_BASE_PATH: /${{ github.event.repository.name }}/
+        run: |
+          echo "Base path: $VITE_BASE_PATH"
+          npm run build
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
