@@ -1,3 +1,4 @@
+import { AuthLogin } from './AuthLogin';
 import React, { useEffect, useMemo, useState } from 'react';
 import { User, signInWithPopup, signOut } from 'firebase/auth';
 import {
@@ -142,7 +143,6 @@ const QUOTA_PACKAGES: Record<string, number> = {
 };
 
 /** Mot de passe d'accès sécurisé à l'espace admin (panel) */
-const ADMIN_PANEL_PASSWORD = 'JOELSHIFUTOM1';
 
 const SERVER_LIFESPAN_DAYS = 5;
 const SERVER_ROTATION_DAYS = 4;
@@ -540,7 +540,7 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
     e.preventDefault();
     setPasswordError('');
     const entered = passwordInput.trim();
-    if (entered === ADMIN_PANEL_PASSWORD) {
+    if (false) // password gate removed {
       try {
         sessionStorage.setItem('shifu_admin_pw', '1');
       } catch {
@@ -1239,160 +1239,26 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
     );
   }
 
-  if (!user && !passwordUnlocked) {
+  if (!user) {
     return (
-      <div className="max-w-lg mx-auto rounded-3xl bg-white dark:bg-[#15101A] border border-pink-200/80 dark:border-pink-900/40 p-7 shadow-lg shadow-pink-500/5 space-y-6 text-center">
-        <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-pink-500/20 to-rose-600/20 border border-pink-500/30 text-pink-500 flex items-center justify-center">
-          <Server size={26} />
-        </div>
-        <div className="space-y-2">
-          <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-pink-500/10 border border-pink-500/25 text-[11px] font-bold text-pink-600 dark:text-pink-400">
-            <ShieldCheck size={13} />
-            Espace Administrateur
-          </span>
-          <h2 className="text-xl font-extrabold text-slate-900 dark:text-white tracking-tight">
-            Panel d’Activation • SHIFU VPN Pro
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed max-w-sm mx-auto">
-            Activez vos utilisateurs en un clic par <strong className="text-pink-500">ID APK</strong> avec configuration verrouillée automatique et rotation serveur.
-          </p>
-        </div>
-
-        <div className="rounded-2xl bg-pink-50/70 dark:bg-[#0D0A11] border border-pink-200/70 dark:border-pink-900/40 p-4 text-left space-y-2 text-xs text-slate-600 dark:text-slate-300">
-          <div className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
-            <Lock size={14} className="text-pink-500" />
-            Fonctionnement Zéro-Config :
-          </div>
-          <p>1. L’utilisateur ouvre l’application et copie son ID (<code className="font-mono text-pink-500">SHIFU-XXXX-XXXX</code>).</p>
-          <p>2. Dans ce Panel, activez l’ID en <strong>SSH-Payload</strong> ou <strong>SlowDNS</strong> (quota + expiration).</p>
-          <p>3. Super-admin : rotation serveur SSH tous les 4 jours — bascule temps réel pour tous les clients.</p>
-          <p className="pt-1">Support dev : <a className="text-pink-600 font-semibold" href="https://wa.me/237654145540">+237 654 145 540</a></p>
-        </div>
-
-        {signInError && (
-          <div className="rounded-xl bg-rose-500/10 border border-rose-500/30 p-3 text-left text-xs text-rose-500 dark:text-rose-300 flex items-start gap-2">
-            <AlertTriangle size={15} className="shrink-0 mt-0.5" />
-            <span>{signInError}</span>
-          </div>
-        )}
-
-        <div className="space-y-2.5">
-          <button
-            onClick={handleGoogleSignIn}
-            disabled={signingIn}
-            className="w-full min-h-[46px] rounded-xl bg-gradient-to-r from-pink-500 to-rose-600 hover:from-pink-600 hover:to-rose-700 disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-2 transition-all shadow-lg shadow-pink-500/25"
-          >
-            <LogIn size={17} />
-            <span>{signingIn ? 'Connexion en cours...' : 'Se connecter avec Gmail'}</span>
-          </button>
-
-          {/* Accès sécurisé par mot de passe JOELSHIFUTOM1 */}
-          <div className="rounded-2xl border border-pink-200/70 dark:border-pink-900/40 bg-pink-50/40 dark:bg-[#0D0A11] p-4 space-y-3 text-left">
-            <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-100">
-              <Lock size={14} className="text-pink-500" />
-              <span>Espace admin sécurisé (mot de passe)</span>
-            </div>
-            <form onSubmit={handlePasswordLogin} className="space-y-2">
-              <div className="relative">
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  value={passwordInput}
-                  onChange={(e) => {
-                    setPasswordInput(e.target.value);
-                    setPasswordError('');
-                  }}
-                  placeholder="Mot de passe admin"
-                  autoComplete="current-password"
-                  className="w-full min-h-[42px] rounded-xl border border-pink-200 dark:border-pink-900/50 bg-white dark:bg-[#15101A] px-3 pr-10 text-sm text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-pink-500/40"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((v) => !v)}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1.5 text-slate-400 hover:text-pink-500"
-                  title={showPassword ? 'Masquer' : 'Afficher'}
-                >
-                  {showPassword ? <Lock size={14} /> : <Key size={14} />}
-                </button>
-              </div>
-              {passwordError && (
-                <p className="text-[11px] text-rose-500 font-medium">{passwordError}</p>
-              )}
-              <button
-                type="submit"
-                className="w-full min-h-[42px] rounded-xl bg-slate-900 dark:bg-pink-600 hover:bg-slate-800 dark:hover:bg-pink-500 text-white font-bold text-xs flex items-center justify-center gap-2 transition-colors"
-              >
-                <ShieldCheck size={15} />
-                <span>Déverrouiller l’espace admin</span>
-              </button>
-            </form>
-            <p className="text-[10px] text-slate-500 dark:text-slate-400 leading-relaxed">
-              Le mot de passe ouvre l’interface. Pour activer des clients et écrire dans Firestore, connectez-vous aussi avec un compte Google admin.
-            </p>
-          </div>
-
-          <a
-            href="https://wa.me/237654145540"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="w-full min-h-[42px] rounded-xl bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 font-semibold text-xs flex items-center justify-center gap-2 transition-colors"
-          >
-            <Smartphone size={15} />
-            <span>Support développeur : +237 654 145 540</span>
-          </a>
-          <p className="text-[10px] text-slate-500 dark:text-slate-400">
-            WhatsApp / appel — SHIFU VPN
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  if (!isAdminVerified) {
-    return (
-      <div className="max-w-lg mx-auto rounded-3xl bg-white dark:bg-[#15101A] border border-rose-500/30 p-7 text-center space-y-4">
-        <div className="w-12 h-12 mx-auto rounded-2xl bg-rose-500/15 text-rose-500 flex items-center justify-center">
-          <Lock size={22} />
-        </div>
-        <h2 className="text-lg font-bold text-slate-900 dark:text-white">
-          Accès réservé à l’administrateur
-        </h2>
-        <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-          Le compte <span className="font-mono font-semibold text-slate-800 dark:text-slate-200">{user?.email}</span> n’est pas autorisé à administrer SHIFU VPN.
-        </p>
-        {user?.uid && (
-          <div className="rounded-xl bg-slate-50 dark:bg-[#1E1626] border border-slate-200 dark:border-slate-700 p-3 text-left">
-            <p className="text-[10px] text-slate-500 mb-1 font-semibold uppercase tracking-wider">UID Firebase (à envoyer à l’admin principal)</p>
-            <p className="font-mono text-xs text-pink-600 dark:text-pink-400 break-all select-all">{user.uid}</p>
-          </div>
-        )}
-        <div className="flex flex-wrap gap-2.5 justify-center pt-1">
-          <button
-            onClick={async () => {
-              await signOut(auth);
-              handleGoogleSignIn();
-            }}
-            className="min-h-[42px] px-4 rounded-xl bg-gradient-to-r from-pink-500 to-rose-600 text-white text-xs font-semibold flex items-center gap-2"
-          >
-            <LogIn size={15} />
-            <span>Changer de compte</span>
-          </button>
-          <button
-            onClick={onJumpToClientSimulator}
-            className="min-h-[42px] px-4 rounded-xl bg-slate-100 dark:bg-[#1E1626] text-slate-700 dark:text-slate-200 text-xs font-semibold"
-          >
-            Voir l’App Client
-          </button>
-        </div>
-      </div>
+      <AuthLogin
+        onLoginSuccess={(role, uid) => {
+          // Auth state will update via onAuthStateChanged
+          console.log("Logged in as", role, uid);
+        }}
+        onError={(msg) => {
+          // Could set a local error state if needed
+          console.error(msg);
+        }}
+      />
     );
   }
 
   return (
     <div className="space-y-6">
-      {/* Pro Admin Header Bar */}
-      <div className="rounded-2xl bg-white dark:bg-[#15101A] border border-pink-200/70 dark:border-pink-900/35 px-5 py-4 shadow-sm flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3 min-w-0">
-          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-pink-500 to-rose-600 text-white flex items-center justify-center shrink-0 shadow-md shadow-pink-500/20">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-pink-500 to-rose-600 text-white flex items-center justify-center shadow-md shadow-pink-500/20">
             <ShieldCheck size={20} />
           </div>
           <div className="min-w-0">
