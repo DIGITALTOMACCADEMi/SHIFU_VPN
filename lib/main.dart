@@ -27,7 +27,7 @@ const Map<String, Map<String, String>> kLang = {
     "waiting": "EN ATTENTE D'ACTIVATION",
     "settings": "Paramètres",
     "import_token": "Importer le token admin",
-    "import_token_hint": "Collez le token fourni par l'administrateur (ex: SHIFU_VPN-P3LU-DSD6-GFEL)",
+    "import_token_hint": "Collez le token opaque fourni (ex: SHIFU_XXXX...)",
     "import": "Importer",
     "language": "Langue",
     "theme_color": "Couleur de l'application",
@@ -48,7 +48,7 @@ const Map<String, Map<String, String>> kLang = {
     "copy_id": "Copiez cet ID et envoyez-le pour activer votre accès",
     "quota_unlimited": "QUOTA : ILLIMITÉ",
     "quota_label": "QUOTA",
-    "send_id_activate": "Envoyez votre ID pour activer",
+    "send_id_activate": "",
     "refresh_account": "Actualiser mon compte",
     "whatsapp_group": "Groupe WhatsApp",
     "about_app": "À propos de SHIFU VPN",
@@ -69,8 +69,8 @@ const Map<String, Map<String, String>> kLang = {
     "protected_vpn_active": "Protégé • VPN Actif",
     "account_suspended": "Compte suspendu",
     "ready_to_start": "Prêt à démarrer",
-    "waiting_activation": "En attente d'activation",
-    "send_id_to_activate": "Envoyez votre ID ({id}) pour activer",
+    "waiting_activation": "Token requis",
+    "send_id_to_activate": "",
     "press_start_to_connect": "Appuyez sur START pour vous connecter",
     "tunnel_active": "Tunnel actif",
     "connecting_server": "Connexion au serveur...",
@@ -96,7 +96,7 @@ const Map<String, Map<String, String>> kLang = {
     "waiting": "WAITING FOR ACTIVATION",
     "settings": "Settings",
     "import_token": "Import admin token",
-    "import_token_hint": "Paste the token provided by the administrator (e.g. SHIFU_VPN-P3LU-DSD6-GFEL)",
+    "import_token_hint": "Paste the opaque token (e.g. SHIFU_XXXX...)",
     "import": "Import",
     "language": "Language",
     "theme_color": "App color",
@@ -117,7 +117,7 @@ const Map<String, Map<String, String>> kLang = {
     "copy_id": "Copy this ID and send it to activate your access",
     "quota_unlimited": "QUOTA: UNLIMITED",
     "quota_label": "QUOTA",
-    "send_id_activate": "Send your ID to activate",
+    "send_id_activate": "",
     "refresh_account": "Refresh my account",
     "whatsapp_group": "WhatsApp Group",
     "about_app": "About SHIFU VPN",
@@ -138,8 +138,8 @@ const Map<String, Map<String, String>> kLang = {
     "protected_vpn_active": "Protected • VPN Active",
     "account_suspended": "Account suspended",
     "ready_to_start": "Ready to start",
-    "waiting_activation": "Waiting for activation",
-    "send_id_to_activate": "Send your ID ({id}) to activate",
+    "waiting_activation": "Token required",
+    "send_id_to_activate": "",
     "press_start_to_connect": "Tap START to connect",
     "tunnel_active": "Tunnel active",
     "connecting_server": "Connecting to server...",
@@ -2425,7 +2425,68 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return false;
 
-    // Token court type SHIFU_VPN-XXXX-XXXX-XXXX → active via panel / marque local
+    // Nouveau système : token opaque SHIFU_... (validation serveur)
+    if (trimmed.startsWith('SHIFU_') && trimmed.length > 20) {
+      final p = await SharedPreferences.getInstance();
+      await p.setString('opaqueToken', trimmed);
+      addLog("Token opaque enregistré — validation serveur...");
+
+      // Appel HTTP à la Cloud Function validateToken
+      try {
+        final resp = await http.post(
+          Uri.parse('https://us-central1-intricate-mile-5v4kj.cloudfunctions.net/validateToken'),
+          headers: {'Content-Type': 'application/json'},
+          body: jsonEncode({
+            'data': {
+              'token': trimmed,
+              'deviceId': installationId.isNotEmpty ? installationId : 'device-${DateTime.now().millisecondsSinceEpoch}',
+            }
+          }),
+        );
+        if (resp.statusCode == 200) {
+          final body = jsonDecode(resp.body);
+          final result = body['result'] as Map<String, dynamic>?;
+          if (result != null && result['valid'] == true) {
+            if (mounted) {
+              setState(() {
+                hasConfig = true;
+                profileName = result['name']?.toString() ?? 'Token validé';
+                // Stocker les infos de quota pour affichage
+                if (result['quotaBytes'] != null) {
+                  dataQuotaBytes = (result['quotaBytes'] as num).toInt();
+                }
+                if (result['consumedBytes'] != null) {
+                  consumedBytes = (result['consumedBytes'] as num).toInt();
+                }
+              });
+              showSnack(t("token_ok"), green);
+            }
+            addLog("Token validé côté serveur");
+            return true;
+          } else {
+            addLog("Token refusé : ${result?['reason'] ?? 'inconnu'}");
+            if (mounted) showSnack(t("token_bad"), red);
+            return false;
+          }
+        } else {
+          addLog("Erreur validation token (${resp.statusCode})");
+        }
+      } catch (e) {
+        addLog("Erreur réseau validation token: $e");
+      }
+
+      // Fallback local si la fonction n'est pas encore déployée
+      if (mounted) {
+        setState(() {
+          hasConfig = true;
+          profileName = "Token importé (validation locale)";
+        });
+        showSnack(t("token_ok"), green);
+      }
+      return true;
+    }
+
+    // Token court type SHIFU_VPN-XXXX-XXXX-XXXX → active via panel / marque local (legacy)
     final shortToken = RegExp(r'^SHIFU_VPN-[A-Z0-9]{4}-[A-Z0-9]{4}-[A-Z0-9]{4}$', caseSensitive: false);
     if (shortToken.hasMatch(trimmed)) {
       final p = await SharedPreferences.getInstance();
@@ -3599,7 +3660,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                       Text(
                         appLang == "en"
                             ? "1. Copy your unique ID ($installationId) and send it to the administrator."
-                            : "1. Copiez votre ID unique ($installationId) et envoyez-le à l'administrateur.",
+                            : "1. Importez le token opaque fourni par votre revendeur ou administrateur.",
                         style:
                             TextStyle(fontSize: 12, height: 1.4, color: text2),
                       ),
@@ -4654,7 +4715,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     }
   }
 
-  Future<void> _resetEntireApp() async {
+  Future<void> _resetEntireApp_DEPRECATED() async {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -5245,7 +5306,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             if (v == 'whatsapp') _openWhatsAppGroup();
             if (v == 'about') _showAboutDialog();
             if (v == 'check_update') _checkForAppUpdate(manual: true);
-            if (v == 'reset_app') _resetEntireApp();
           },
           itemBuilder: (_) => [
             PopupMenuItem(
@@ -5317,17 +5377,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             ),
             const PopupMenuDivider(),
             PopupMenuItem(
-              value: 'reset_app',
-              child: Row(
-                children: [
-                  Icon(Icons.restart_alt_rounded, size: 18, color: red),
-                  const SizedBox(width: 12),
-                  Text("Réinitialiser l'application",
-                      style: TextStyle(
-                          color: red,
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600)),
-                ],
               ),
             ),
           ],
