@@ -535,25 +535,11 @@ export const VpsAdminPanel: React.FC<VpsAdminPanelProps> = ({
     }
   };
 
-  /** Connexion sécurisée par mot de passe panel (JOELSHIFUTOM1) */
+  /** Connexion sécurisée par mot de passe (désactivée — remplacée par AuthLogin) */
   const handlePasswordLogin = (e: React.FormEvent) => {
     e.preventDefault();
-    setPasswordError('');
-    const entered = passwordInput.trim();
-    if (false) // password gate removed {
-      try {
-        sessionStorage.setItem('shifu_admin_pw', '1');
-      } catch {
-        /* ignore */
-      }
-      setPasswordUnlocked(true);
-      setIsAdminVerified(true);
-      setPasswordInput('');
-      onShowToast('Espace admin déverrouillé (mot de passe). Connectez-vous aussi avec Google pour écrire dans Firestore.');
-    } else {
-      setPasswordError('Mot de passe incorrect. Accès refusé.');
-      onShowToast('Mot de passe admin incorrect.');
-    }
+    setPasswordError('Utilisez la connexion par identifiant / mot de passe.');
+    onShowToast('Connexion par mot de passe local désactivée.');
   };
 
   const handlePasswordLogout = () => {
