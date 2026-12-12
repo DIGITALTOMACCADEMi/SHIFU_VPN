@@ -1,0 +1,23 @@
+{
+  "name": "shifu-vpn-functions",
+  "version": "1.0.0",
+  "description": "Cloud Functions for SHIFU VPN token & reseller management",
+  "main": "lib/index.js",
+  "scripts": {
+    "build": "tsc",
+    "serve": "npm run build && firebase emulators:start --only functions",
+    "deploy": "firebase deploy --only functions"
+  },
+  "engines": {
+    "node": "20"
+  },
+  "dependencies": {
+    "firebase-admin": "^12.7.0",
+    "firebase-functions": "^5.1.1",
+    "bcryptjs": "^2.4.3"
+  },
+  "devDependencies": {
+    "typescript": "^5.5.3",
+    "@types/bcryptjs": "^2.4.6"
+  }
+}
